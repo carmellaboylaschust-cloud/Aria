@@ -2163,7 +2163,8 @@ function Get-DreamSkinLocalLibraryRoot {
 function Get-DreamSkinSavedThemes {
   param(
     [string]$StateRoot = 'D:\Aria\runtime',
-    [switch]$SkipImageMetadata
+    [switch]$SkipImageMetadata,
+    [ValidateRange(0, 5000)][int]$LockTimeoutMilliseconds = 0
   )
   $paths = Get-DreamSkinThemePaths -StateRoot $StateRoot
   Ensure-DreamSkinManagedDirectory -Path $paths.Root -Root $paths.Root
@@ -2172,7 +2173,7 @@ function Get-DreamSkinSavedThemes {
   $mutex = New-DreamSkinThemeImportMutex
   $acquired = $false
   try {
-    try { $acquired = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $acquired = $true }
+    try { $acquired = $mutex.WaitOne($LockTimeoutMilliseconds) } catch [System.Threading.AbandonedMutexException] { $acquired = $true }
     if (-not $acquired) { throw 'Another theme import is still running; saved themes cannot be scanned safely.' }
     Repair-DreamSkinThemeReplacementTransactions -Paths $paths
     $themes = @()

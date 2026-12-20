@@ -61,7 +61,8 @@ function Get-DreamHubData {
   $themes=@();$libraryMeta=Get-AriaLibraryMeta
   # Read shared theme preferences once per snapshot, rather than twice per card.
   $themePreferences=Read-DreamHubJson (Join-Path $script:DreamHubState 'theme-preferences.json') $null
-  foreach($entry in @(Get-DreamSkinSavedThemes -SkipImageMetadata)){
+  # Desktop startup and the background snapshot can scan the library at the same time.
+  foreach($entry in @(Get-DreamSkinSavedThemes -SkipImageMetadata -LockTimeoutMilliseconds 3000)){
     try{
       if($entry.Id -cnotmatch '^[a-zA-Z0-9_-]{1,100}$'){continue}
       $raw=Read-DreamHubJson (Join-Path $entry.Path 'theme.json') $null;if($raw.archived){continue}
