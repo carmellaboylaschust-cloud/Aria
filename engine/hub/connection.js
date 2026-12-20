@@ -2,10 +2,14 @@
 const AriaConnection={
  render(value){
   const connected=value?.status==='connected',waiting=!!value?.waitingForExit,busy=launchBusy;
-  $('desktopConnectionStatus').textContent=busy?'正在启动并连接…':connected?'换肤服务已连接':waiting?'等待桌面端退出后连接':value?.status==='unconnected'?'桌面端已运行 · 尚未连接':'桌面端尚未打开';
-  $('desktopConnectLabel').textContent=busy?'正在连接…':connected?'打开桌面 ChatGPT':waiting?'继续等待连接':'打开并连接桌面端';
-  $('launch').innerHTML='<i data-icon="play"></i>'+(busy?'正在连接…':connected?'打开桌面 ChatGPT':'启动并连接桌面端');
-  $('desktopConnect').disabled=busy||waiting;icons();
+  const recovering=value?.status==='recovering',repairable=value?.status==='repairable';
+  const action=busy?'正在连接…':recovering?'正在恢复连接…':repairable?'恢复换肤服务':connected?'打开桌面 ChatGPT':'';
+  $('desktopConnectionStatus').textContent=busy?'正在启动并连接…':recovering?'正在恢复换肤连接…':repairable?'换肤服务已中断':connected?'换肤服务已连接':waiting?'等待桌面端退出后连接':value?.status==='unconnected'?'桌面端已运行 · 尚未连接':'桌面端尚未打开';
+  $('desktopConnectLabel').textContent=action||(waiting?'继续等待连接':'打开并连接桌面端');
+  $('launch').innerHTML='<i data-icon="play"></i>'+(action||'启动并连接桌面端');
+  $('desktopConnect').disabled=busy||waiting||recovering;
+  $('launch').disabled=busy||waiting||recovering;
+  icons();
   const show=value?.status==='unconnected'||value?.waitingForExit;
   $('connectionBanner').hidden=!show;
   $('connectionWait').hidden=!!value?.waitingForExit;$('connectionCancel').hidden=!value?.waitingForExit;

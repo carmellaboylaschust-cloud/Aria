@@ -557,6 +557,9 @@ try {
   $daemon = $null
   $startFailureCategory = 'injector-start-failed'
   try {
+    . (Join-Path $PSScriptRoot 'watch-session.ps1')
+    $desktopStamp = $null
+    try { $desktopStamp = Get-AriaDesktopProcessStamp $Port $codex } catch {}
     $injectorArgs = @((Join-Path $PSScriptRoot 'start-hidden-watch.mjs'),$StdoutPath,$StderrPath,$Injector,'--watch','--port',"$Port",
       '--browser-id',$cdpIdentity.BrowserId,'--theme-dir',$themePaths.Active,'--pause-file',$themePaths.PauseFile)
     $spawn = Invoke-DreamSkinNative -FilePath $node.Path -ArgumentList $injectorArgs -SeparateStderr
@@ -572,6 +575,7 @@ try {
       schemaVersion = 3
       platform = 'windows'
       port = $Port
+      desktopProcessStamp = $desktopStamp
       injectorPid = $daemon.Id
       injectorStartedAt = $injectorStartedAt
       injectorPath = $Injector

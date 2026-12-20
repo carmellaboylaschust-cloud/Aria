@@ -14,6 +14,16 @@ try{
  $node=Get-DreamSkinNodeRuntime;Add-AriaLaunchTiming 'node-validation'
  $codex=if($state){Get-DreamSkinCodexInstallFromState $state};Add-AriaLaunchTiming 'package-validation'
  $identity=if($codex){Get-DreamSkinVerifiedCdpIdentity -Port $state.port -Codex $codex};Add-AriaLaunchTiming 'connection-validation'
+ if(-not $identity -and $codex -and $state.desktopProcessStamp -cmatch '^([1-9][0-9]*)\|(.+)$'){
+  # The original desktop may still be rebuilding its page list after wake.
+  $ownerId=[int]$Matches[1];$ownerStarted=$Matches[2]
+  foreach($delay in @(500,1100)){
+   if((Get-DreamSkinProcessStartedAt $ownerId) -cne $ownerStarted){break}
+   Start-Sleep -Milliseconds $delay
+   $identity=Get-DreamSkinVerifiedCdpIdentity -Port $state.port -Codex $codex
+   if($identity){break}
+  }
+ }
  if($identity -and $identity.BrowserId -ceq $state.browserId){
   $lock=Enter-DreamSkinOperationLock -TimeoutMilliseconds 8000
   $latest=Read-DreamSkinState $stateFile
@@ -26,6 +36,10 @@ try{
   $started=Get-DreamSkinProcessStartedAt $state.injectorPid
   if(-not $started -or $started -cne $state.injectorStartedAt){
    # Repair only our background watcher; keep the verified Codex session running.
+   . (Join-Path $PSScriptRoot 'watch-session.ps1')
+   $stamp=$null
+   try{$stamp=Get-AriaDesktopProcessStamp $state.port $codex}catch{}
+   $state | Add-Member -NotePropertyName desktopProcessStamp -NotePropertyValue $stamp -Force
    $injector=Join-Path $PSScriptRoot 'injector.mjs'
    $spawn=Invoke-DreamSkinNative $node.Path @((Join-Path $PSScriptRoot 'start-hidden-watch.mjs'),(Join-Path $stateRoot 'injector.log'),(Join-Path $stateRoot 'injector-error.log'),$injector,'--watch','--port',"$($state.port)",'--browser-id',$state.browserId,'--theme-dir',$paths.Active,'--pause-file',$paths.PauseFile) -SeparateStderr
    if($spawn.ExitCode -ne 0){throw ($spawn.ErrorOutput -join ' ')}

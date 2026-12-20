@@ -1,5 +1,6 @@
 import {readPlaybackPolicy,readVideoAudioEnabled} from '../assets/playback-settings.mjs';
 import fs from "node:fs/promises";
+import { recoverWatch } from "./watch-recovery.mjs";
 import { readThemeTransparency, readThemeDisplayMode, themePreferencesPath } from "../assets/theme-preferences.mjs";
 import { constants as fsConstants } from "node:fs";
 import { createHash } from "node:crypto";
@@ -149,7 +150,7 @@ const OPERATION_UI_CSS = `
 `;
 let operationSequence = 0;
 
-class CdpIdentityMismatchError extends Error {}
+class CdpIdentityMismatchError extends Error { name = "CdpIdentityMismatchError"; }
 
 function parseArgs(argv) {
   const options = {
@@ -923,11 +924,30 @@ export async function ensureLocalVideo(session, payload) {
   }
 }
 
-export async function syncVideoAudio(sessions, enabled) {
+const repairAfter = new WeakMap();
+export async function syncVideoAudio(sessions, enabled, expectedRevision = null, repair = null) {
   let audible=false;
   for(const session of sessions){
     const allowed=enabled===true&&!audible;
-    const accepted=await session.evaluate(`(() => {const s=window.__CODEX_DREAM_SKIN_STATE__;if(!s?.mediaKey||typeof s.setAudioEnabled!=='function')return false;const enabled=${JSON.stringify(allowed)}&&!document.hidden;if(s.audioEnabled!==enabled)s.setAudioEnabled(enabled);return enabled;})()`,{userGesture:allowed}).catch(()=>false);
+    // Check the skin in the existing per-window request. No extra polling.
+    const accepted=await session.evaluate(`(() => {
+      const s=window.__CODEX_DREAM_SKIN_STATE__;
+      const revision=${JSON.stringify(expectedRevision)};
+      if(revision && !document.hidden && document.readyState === 'complete' &&
+         location.protocol === 'app:' && !window.__CODEX_DREAM_SKIN_DISABLED__ &&
+         s?.revision !== revision) return 'missing';
+      if(!s?.mediaKey||typeof s.setAudioEnabled!=='function')return false;const enabled=${JSON.stringify(allowed)}&&!document.hidden;if(s.audioEnabled!==enabled)s.setAudioEnabled(enabled);return enabled;})()`,{userGesture:allowed}).catch(()=>false);
+    if (accepted === 'missing' && repair && Date.now() >= (repairAfter.get(session) ?? 0)) {
+      repairAfter.set(session, Date.now() + 15000);
+      try {
+        const probe = await probeSession(session);
+        if (probe?.codex && !session.closed) await repair(session);
+      } catch {
+        console.error("[dream-skin] " + new Date().toISOString() + " page recovery deferred");
+      }
+    } else if (accepted === true || accepted === false) {
+      repairAfter.delete(session);
+    }
     audible=audible||accepted===true;
   }
 }
@@ -1615,7 +1635,7 @@ async function runOneShot(options) {
 }
 
 async function runWatch(options) {
-  const identityAnchor = await connectBrowserIdentityAnchor(options.port, options.browserId);
+  let identityAnchor = await connectBrowserIdentityAnchor(options.port, options.browserId);
   const sessions = new Map();
   const earlyScripts = new Map();
   const fallbackTargets = new Map();
@@ -1647,6 +1667,7 @@ async function runWatch(options) {
     session.on("Page.loadEventFired", () => {
       if (!fallbackTargets.get(id)) return;
       setTimeout(() => {
+        if (identityAnchor.closed || session.closed || sessions.get(id) !== session || stopping) return;
         const operation = paused ? removeFromSession(session) : applyToSession(session, loadedPayload.payload);
         operation.catch((error) => {
           if (Date.now() - lastReinjectErrorLogAt >= 30000) {
@@ -1666,9 +1687,23 @@ async function runWatch(options) {
     paused = await fileExists(options.pauseFile);
     while (!stopping) {
       if (identityAnchor.closed) {
-        console.error("[dream-skin] original CDP browser identity closed; watcher is stopping instead of reconnecting");
-        process.exitCode = 3;
-        break;
+        console.error("[dream-skin] " + new Date().toISOString() + " connection interrupted; checking original desktop");
+        fallbackTargets.clear();
+        fallbackListeners.clear();
+        targetFailures.clear();
+        for (const session of sessions.values()) session.close();
+        sessions.clear();
+        earlyScripts.clear();
+        const recovery = await recoverWatch(options, connectBrowserIdentityAnchor, () => stopping);
+        console.error("[dream-skin] " + new Date().toISOString() + " desktop connection: " + recovery.reason);
+        if (!recovery.anchor) {
+          if (!stopping) process.exitCode = 3;
+          break;
+        }
+        identityAnchor = recovery.anchor;
+        lastStrongThemeAuditAt = 0;
+        listFailures = 0;
+        continue;
       }
       let targets = [];
       try {
@@ -1685,6 +1720,7 @@ async function runWatch(options) {
         continue;
       }
 
+      if (identityAnchor.closed) continue;
       const nextPaused = await fileExists(options.pauseFile);
       let nextPayload = loadedPayload;
       if (!nextPaused) {
@@ -1727,6 +1763,7 @@ async function runWatch(options) {
       loadedPayload = nextPayload;
       paused = nextPaused;
 
+      if (identityAnchor.closed) continue;
       if (pauseChanged || payloadChanged) {
         for (const [id, session] of sessions) {
           try {
@@ -1847,6 +1884,7 @@ async function runWatch(options) {
           rejectTarget(target, 2500, error);
         }
       }
+      if (identityAnchor.closed) continue;
       if (!paused && loadedPayload.theme.mediaKind === "video") {
         for (const session of sessions.values()) {
           await ensureLocalVideo(session, loadedPayload.payload).catch(error => {
@@ -1854,7 +1892,14 @@ async function runWatch(options) {
           });
         }
       }
-      await syncVideoAudio(sessions.values(), !paused && await readVideoAudioEnabled());
+      if (identityAnchor.closed) continue;
+      await syncVideoAudio(sessions.values(), !paused && await readVideoAudioEnabled(),
+        paused ? null : loadedPayload.revision, async (session) => {
+          if (stopping || identityAnchor.closed || await fileExists(options.pauseFile)) return;
+          if (identityAnchor.closed || session.closed) return;
+          await applyToSession(session, loadedPayload.payload);
+          console.log("[dream-skin] " + new Date().toISOString() + " restored page background");
+        });
       await new Promise((resolve) => setTimeout(resolve, 1200));
     }
   } finally {

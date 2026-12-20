@@ -5,13 +5,23 @@ function Get-AriaDesktopConnection {
  $running=@(Get-Process -Name ChatGPT -ErrorAction SilentlyContinue|Where-Object {try{$_.Path -like '*\WindowsApps\OpenAI.Codex_*\app\ChatGPT.exe'}catch{$false}})
  $status=if($running.Count){'unconnected'}else{'closed'}
  try{
-  $state=Read-DreamHubJson (Join-Path $script:DreamHubState 'state.json') $null
+  $state=Read-DreamSkinState (Join-Path $script:DreamHubState 'state.json')
+  if($running.Count -and $state.injectorStartedAt -and (Get-DreamSkinProcessStartedAt $state.injectorPid) -ceq $state.injectorStartedAt){
+   $status='recovering'
+  }
   if($running.Count -and $state.port -gt 1024 -and @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()|Where-Object Port -eq $state.port).Count){
-   $request=[Net.HttpWebRequest]::Create('http://127.0.0.1:'+([int]$state.port)+'/json/version');$request.Proxy=$null;$request.Timeout=350;$request.ReadWriteTimeout=350
+   $request=[Net.HttpWebRequest]::Create('http://127.0.0.1:'+([int]$state.port)+'/json/version');$request.Proxy=$null;$request.AllowAutoRedirect=$false;$request.Timeout=350;$request.ReadWriteTimeout=350
    $response=$request.GetResponse();try{$reader=[IO.StreamReader]::new($response.GetResponseStream());try{$version=$reader.ReadToEnd()|ConvertFrom-Json}finally{$reader.Dispose()}}finally{$response.Dispose()}
-   if([string]$version.webSocketDebuggerUrl -clike ('*/'+$state.browserId)){$status='connected'}
+   $url=[string]$version.webSocketDebuggerUrl
+   if((Test-DreamSkinWebSocketUrl $url $state.port) -and ([uri]$url).AbsolutePath -ceq ('/devtools/browser/'+$state.browserId)){
+    $status=if($status -eq 'recovering'){'connected'}else{'repairable'}
+   }else{$status='unconnected'}
   }
  }catch{}
+ if($status -eq 'recovering'){
+  if(-not $script:AriaReconnectSince){$script:AriaReconnectSince=[DateTime]::UtcNow}
+  if(([DateTime]::UtcNow-$script:AriaReconnectSince).TotalSeconds -gt 45){$status='unconnected'}
+ }else{$script:AriaReconnectSince=$null}
  $script:AriaConnectionCache=[pscustomobject]@{status=$status;waitingForExit=([bool]$script:AriaConnectPending)}
  return $script:AriaConnectionCache
 }
@@ -32,6 +42,9 @@ function Start-AriaDesktopFromHub {
  if($script:LaunchInFlight){throw '桌面端正在启动，请稍等。'}
  $script:AriaConnectionDue=[DateTime]::MinValue
  $connection=Get-AriaDesktopConnection
+ if($connection.status -eq 'recovering'){
+  throw '正在重新检查原来的换肤连接，请稍候。'
+ }
  if($connection.status -eq 'unconnected'){
   $script:AriaConnectPending=[DateTime]::UtcNow.AddMinutes(10);$script:AriaConnectionDue=[DateTime]::MinValue;$script:NextData=[DateTime]::MinValue
   return [pscustomobject]@{waitingForExit=$true;message='已等待连接。请保存工作并自行退出桌面端，Aria 会自动带背景启动，无需快捷方式。'}
